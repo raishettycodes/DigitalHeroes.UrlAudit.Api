@@ -1,4 +1,5 @@
-﻿using DigitalHeroes.UrlAudit.Api.Models;
+﻿
+using DigitalHeroes.UrlAudit.Api.Models;
 using Microsoft.Extensions.Options;
 using Razorpay.Api;
 using System.Security.Cryptography;
@@ -15,7 +16,7 @@ public class RazorpayService
         _options = options.Value;
     }
 
-    public (string OrderId, int AmountInPaise) CreateOrder(
+    public virtual (string OrderId, int AmountInPaise) CreateOrder(
         decimal amount,
         string receipt)
     {
@@ -26,13 +27,28 @@ public class RazorpayService
                 "Razorpay configuration is missing.");
         }
 
+        if (amount <= 0 ||
+            amount > int.MaxValue / 100m ||
+            amount * 100m != decimal.Truncate(amount * 100m))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(amount),
+                "Amount must be positive and representable in paise.");
+        }
+
+        if (string.IsNullOrWhiteSpace(receipt) ||
+            receipt.Length > 40)
+        {
+            throw new ArgumentException(
+                "Receipt must contain between 1 and 40 characters.",
+                nameof(receipt));
+        }
+
+        var amountInPaise = checked((int)(amount * 100m));
+
         var client = new RazorpayClient(
             _options.KeyId,
             _options.KeySecret);
-
-        var amountInPaise = (int)Math.Round(
-            amount * 100,
-            MidpointRounding.AwayFromZero);
 
         var orderData = new Dictionary<string, object>
         {
@@ -43,10 +59,15 @@ public class RazorpayService
         };
 
         var order = client.Order.Create(orderData);
+        var orderId = order["id"]?.ToString();
 
-        return (
-            order["id"].ToString()!,
-            amountInPaise);
+        if (string.IsNullOrWhiteSpace(orderId))
+        {
+            throw new InvalidOperationException(
+                "Razorpay did not return an order ID.");
+        }
+
+        return (orderId, amountInPaise);
     }
 
     public bool VerifyPaymentSignature(
@@ -60,20 +81,17 @@ public class RazorpayService
                 "Razorpay configuration is missing.");
         }
 
-        var payload = $"{orderId}|{paymentId}";
+        if (string.IsNullOrWhiteSpace(orderId) ||
+            string.IsNullOrWhiteSpace(paymentId) ||
+            string.IsNullOrWhiteSpace(signature))
+        {
+            return false;
+        }
 
-        using var hmac = new HMACSHA256(
-            Encoding.UTF8.GetBytes(_options.KeySecret));
-
-        var hash = hmac.ComputeHash(
-            Encoding.UTF8.GetBytes(payload));
-
-        var generatedSignature =
-            Convert.ToHexString(hash).ToLowerInvariant();
-
-        return CryptographicOperations.FixedTimeEquals(
-            Encoding.UTF8.GetBytes(generatedSignature),
-            Encoding.UTF8.GetBytes(signature));
+        return VerifyHmac(
+            $"{orderId}|{paymentId}",
+            signature,
+            _options.KeySecret);
     }
 
     public virtual Razorpay.Api.Payment FetchPayment(
@@ -86,35 +104,63 @@ public class RazorpayService
                 "Razorpay configuration is missing.");
         }
 
+        if (string.IsNullOrWhiteSpace(paymentId))
+        {
+            throw new ArgumentException(
+                "Payment ID is required.",
+                nameof(paymentId));
+        }
+
         var client = new RazorpayClient(
             _options.KeyId,
             _options.KeySecret);
 
         return client.Payment.Fetch(paymentId);
     }
-public bool VerifyWebhookSignature(
-    string payload,
-    string signature,
-    string webhookSecret)
-{
-    if (string.IsNullOrWhiteSpace(payload) ||
-        string.IsNullOrWhiteSpace(signature) ||
-        string.IsNullOrWhiteSpace(webhookSecret))
+
+    public bool VerifyWebhookSignature(
+        string payload,
+        string signature,
+        string webhookSecret)
     {
-        return false;
+        if (string.IsNullOrWhiteSpace(payload) ||
+            string.IsNullOrWhiteSpace(signature) ||
+            string.IsNullOrWhiteSpace(webhookSecret))
+        {
+            return false;
+        }
+
+        return VerifyHmac(payload, signature, webhookSecret);
     }
 
-    using var hmac = new HMACSHA256(
-        Encoding.UTF8.GetBytes(webhookSecret));
+    private static bool VerifyHmac(
+        string payload,
+        string signature,
+        string secret)
+    {
+        try
+        {
+            var suppliedSignature =
+                Convert.FromHexString(signature);
 
-    var hash = hmac.ComputeHash(
-        Encoding.UTF8.GetBytes(payload));
+            if (suppliedSignature.Length != 32)
+            {
+                return false;
+            }
 
-    var generatedSignature =
-        Convert.ToHexString(hash).ToLowerInvariant();
+            using var hmac = new HMACSHA256(
+                Encoding.UTF8.GetBytes(secret));
 
-    return CryptographicOperations.FixedTimeEquals(
-        Encoding.UTF8.GetBytes(generatedSignature),
-        Encoding.UTF8.GetBytes(signature));
-}
+            var expectedSignature = hmac.ComputeHash(
+                Encoding.UTF8.GetBytes(payload));
+
+            return CryptographicOperations.FixedTimeEquals(
+                expectedSignature,
+                suppliedSignature);
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+    }
 }

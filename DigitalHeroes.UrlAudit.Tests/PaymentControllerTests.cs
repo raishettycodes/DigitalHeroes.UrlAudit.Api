@@ -400,7 +400,7 @@ public class PaymentControllerTests
     }
 
     [Fact]
-    public async Task VerifyPayment_WithInvalidSignature_MarksPaymentFailed()
+    public async Task VerifyPayment_WithInvalidSignature_LeavesPaymentCreated()
     {
         await using var context = CreateContext();
 
@@ -438,7 +438,7 @@ public class PaymentControllerTests
         var payment = await context.Payments
             .SingleAsync(x => x.OrderId == "order_test123");
 
-        Assert.Equal("Failed", payment.Status);
+        Assert.Equal("Created", payment.Status);
     }
 
     [Fact]
@@ -1021,6 +1021,35 @@ public class PaymentControllerTests
     }
 
     [Fact]
+    public async Task Webhook_WithMalformedJson_ReturnsBadRequest()
+    {
+        await using var context = CreateContext();
+        var controller = CreateController(context, 1);
+
+        var payload = "{";
+
+        using var body = new MemoryStream(
+            Encoding.UTF8.GetBytes(payload));
+
+        controller.ControllerContext.HttpContext.Request.Body = body;
+
+        controller.ControllerContext.HttpContext.Request.Headers[
+            "X-Razorpay-Signature"] =
+            CreateWebhookSignature(payload, "test-webhook-secret");
+
+        controller.ControllerContext.HttpContext.Request.Headers[
+            "x-razorpay-event-id"] = "evt_malformed_json";
+
+        var result = await controller.Webhook();
+
+        var badRequest = Assert.IsType<BadRequestObjectResult>(result);
+
+        Assert.Equal(
+            StatusCodes.Status400BadRequest,
+            badRequest.StatusCode);
+    }
+
+    [Fact]
     public async Task Webhook_WithMissingEventId_ReturnsBadRequest()
     {
         await using var context = CreateContext();
@@ -1314,9 +1343,40 @@ public class PaymentControllerTests
 
 
     [Fact]
-    public async Task VerifyPayment_WithValidCapturedPayment_MarksPaymentPaidAndCreatesSubscription()
+    public async Task VerifyPayment_WithValidCapturedPayment_ExtendsActiveSubscriptionWithoutChangingStartDate()
     {
-        await using var context = CreateContext();
+        var setup = await CreateSqliteContext();
+        await using var context = setup.Context;
+        await using var connection = setup.Connection;
+
+        context.Users.Add(new User
+        {
+            Id = 1,
+            FullName = "Test User",
+            Email = "test@example.com",
+            PasswordHash = "test-password"
+        });
+
+        await context.SaveChangesAsync();
+
+        var originalStartDate = DateTime.UtcNow.AddDays(-10);
+        var originalEndDate = DateTime.UtcNow.AddDays(20);
+
+        context.Subscriptions.Add(new Subscription
+        {
+            UserId = 1,
+            Plan = PlanDefinitions.Starter,
+            MonthlyAuditLimit =
+                PlanDefinitions.Plans[PlanDefinitions.Starter].MonthlyAuditLimit,
+            MonthlyPrice = 199,
+            StartDate = originalStartDate,
+            EndDate = originalEndDate,
+            IsActive = true,
+            Status = "Active"
+        });
+
+        await context.SaveChangesAsync();
+
 
         context.Payments.Add(new Payment
         {
@@ -1405,7 +1465,17 @@ public class PaymentControllerTests
         Assert.NotNull(payment.PaidAt);
 
         var subscription = await context.Subscriptions
-            .SingleAsync(x => x.UserId == 1);
+    .SingleAsync(x => x.UserId == 1);
+
+        Assert.Equal(originalStartDate, subscription.StartDate);
+
+        Assert.Equal(
+            originalEndDate.AddDays(30),
+            subscription.EndDate);
+
+        Assert.Equal(
+            PlanDefinitions.Starter,
+            subscription.Plan);
 
         Assert.Equal(
             PlanDefinitions.Starter,
@@ -2369,12 +2439,18 @@ public class PaymentControllerTests
             PaidAt = DateTime.UtcNow
         });
 
+        var originalStartDate = DateTime.UtcNow.AddDays(-10);
+        var originalEndDate = DateTime.UtcNow.AddDays(20);
+
         context.Subscriptions.Add(new Subscription
         {
             UserId = 1,
             Plan = PlanDefinitions.Starter,
             MonthlyAuditLimit =
                 PlanDefinitions.Plans[PlanDefinitions.Starter].MonthlyAuditLimit,
+            StartDate = originalStartDate,
+            EndDate = originalEndDate,
+            IsActive = true,
             Status = "Active",
             ExternalSubscriptionId = "pay_test123"
         });
@@ -2449,11 +2525,233 @@ public class PaymentControllerTests
         var subscriptions = await context.Subscriptions.ToListAsync();
         Assert.Single(subscriptions);
 
+        var subscription = subscriptions.Single();
+
+        Assert.Equal(originalStartDate, subscription.StartDate);
+        Assert.Equal(originalEndDate, subscription.EndDate);
+
         var webhookEvent = await context.PaymentWebhookEvents.SingleAsync();
 
         Assert.Equal("evt_already_paid", webhookEvent.EventId);
         Assert.Equal("payment.captured", webhookEvent.EventType);
         Assert.True(webhookEvent.Processed);
+    }
+
+    [Fact]
+    public async Task Webhook_PaymentCaptured_WhenPaymentAlreadyPaidWithDifferentPaymentId_ReturnsConflict()
+    {
+        var setup = await CreateSqliteContext();
+        await using var context = setup.Context;
+        await using var connection = setup.Connection;
+
+        context.Users.Add(new User
+        {
+            Id = 1,
+            FullName = "Test User",
+            Email = "test@example.com",
+            PasswordHash = "test-password"
+        });
+
+        var originalStartDate = DateTime.UtcNow.AddDays(-10);
+        var originalEndDate = DateTime.UtcNow.AddDays(20);
+
+        context.Payments.Add(new Payment
+        {
+            UserId = 1,
+            Plan = PlanDefinitions.Starter,
+            Amount = 199,
+            Currency = "INR",
+            Provider = "Razorpay",
+            OrderId = "order_test123",
+            PaymentId = "pay_original",
+            Status = "Paid",
+            PaidAt = DateTime.UtcNow
+        });
+
+        context.Subscriptions.Add(new Subscription
+        {
+            UserId = 1,
+            Plan = PlanDefinitions.Starter,
+            MonthlyAuditLimit =
+                PlanDefinitions.Plans[PlanDefinitions.Starter].MonthlyAuditLimit,
+            StartDate = originalStartDate,
+            EndDate = originalEndDate,
+            IsActive = true,
+            Status = "Active",
+            ExternalSubscriptionId = "pay_original"
+        });
+
+        await context.SaveChangesAsync();
+
+        var razorpayOptions = Options.Create(new RazorpayOptions
+        {
+            KeyId = "test-key-id",
+            KeySecret = "test-key-secret",
+            WebhookSecret = "test-webhook-secret"
+        });
+
+        var razorpayServiceMock = new Mock<RazorpayService>(razorpayOptions);
+
+        razorpayServiceMock
+            .Setup(x => x.FetchPayment("pay_different"))
+            .Returns(CreateFakeRazorpayPayment(
+                "pay_different",
+                "order_test123",
+                19900,
+                "INR",
+                "captured"));
+
+        var controller = new PaymentController(
+            context,
+            razorpayServiceMock.Object,
+            razorpayOptions,
+            NullLogger<PaymentController>.Instance);
+
+        var payload = """
+    {
+        "event": "payment.captured",
+        "payload": {
+            "payment": {
+                "entity": {
+                    "id": "pay_different",
+                    "order_id": "order_test123"
+                }
+            }
+        }
+    }
+    """;
+
+        controller.ControllerContext = new ControllerContext
+        {
+            HttpContext = new DefaultHttpContext()
+        };
+
+        var signature = CreateWebhookSignature(
+            payload,
+            "test-webhook-secret");
+
+        controller.ControllerContext.HttpContext.Request.Body =
+            new MemoryStream(Encoding.UTF8.GetBytes(payload));
+
+        controller.ControllerContext.HttpContext.Request.Headers["X-Razorpay-Signature"] =
+            signature;
+
+        controller.ControllerContext.HttpContext.Request.Headers["X-Razorpay-Event-Id"] =
+            "evt_different_payment";
+
+        var result = await controller.Webhook();
+
+        var conflict = Assert.IsType<ConflictObjectResult>(result);
+        Assert.Equal(StatusCodes.Status409Conflict, conflict.StatusCode);
+
+        var payment = await context.Payments.SingleAsync();
+        Assert.Equal("pay_original", payment.PaymentId);
+        Assert.Equal("Paid", payment.Status);
+
+        var subscription = await context.Subscriptions.SingleAsync();
+        Assert.Equal(originalStartDate, subscription.StartDate);
+        Assert.Equal(originalEndDate, subscription.EndDate);
+        Assert.Equal("pay_original", subscription.ExternalSubscriptionId);
+
+        Assert.Empty(await context.PaymentWebhookEvents.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Webhook_PaymentCaptured_WhenFetchedPaymentIdDoesNotMatch_ReturnsBadRequest()
+    {
+        var setup = await CreateSqliteContext();
+        await using var context = setup.Context;
+        await using var connection = setup.Connection;
+
+        context.Users.Add(new User
+        {
+            Id = 1,
+            FullName = "Test User",
+            Email = "test@example.com",
+            PasswordHash = "test-password"
+        });
+
+        context.Payments.Add(new Payment
+        {
+            UserId = 1,
+            Plan = PlanDefinitions.Starter,
+            Amount = 199,
+            Currency = "INR",
+            Provider = "Razorpay",
+            OrderId = "order_test123",
+            Status = "Created"
+        });
+
+        await context.SaveChangesAsync();
+
+        var razorpayOptions = Options.Create(new RazorpayOptions
+        {
+            KeyId = "test-key-id",
+            KeySecret = "test-key-secret",
+            WebhookSecret = "test-webhook-secret"
+        });
+
+        var razorpayServiceMock = new Mock<RazorpayService>(razorpayOptions);
+
+        razorpayServiceMock
+            .Setup(x => x.FetchPayment("pay_test123"))
+            .Returns(CreateFakeRazorpayPayment(
+                "pay_different",
+                "order_test123",
+                19900,
+                "INR",
+                "captured"));
+
+        var controller = new PaymentController(
+            context,
+            razorpayServiceMock.Object,
+            razorpayOptions,
+            NullLogger<PaymentController>.Instance);
+
+        var payload = """
+    {
+        "event": "payment.captured",
+        "payload": {
+            "payment": {
+                "entity": {
+                    "id": "pay_test123",
+                    "order_id": "order_test123"
+                }
+            }
+        }
+    }
+    """;
+
+        controller.ControllerContext = new ControllerContext
+        {
+            HttpContext = new DefaultHttpContext()
+        };
+
+        var signature = CreateWebhookSignature(
+            payload,
+            "test-webhook-secret");
+
+        controller.ControllerContext.HttpContext.Request.Body =
+            new MemoryStream(Encoding.UTF8.GetBytes(payload));
+
+        controller.ControllerContext.HttpContext.Request.Headers["X-Razorpay-Signature"] =
+            signature;
+
+        controller.ControllerContext.HttpContext.Request.Headers["X-Razorpay-Event-Id"] =
+            "evt_payment_id_mismatch";
+
+        var result = await controller.Webhook();
+
+        var badRequest = Assert.IsType<BadRequestObjectResult>(result);
+        Assert.Equal(400, badRequest.StatusCode);
+
+        var payment = await context.Payments.SingleAsync();
+        Assert.Equal("Created", payment.Status);
+        Assert.Null(payment.PaymentId);
+        Assert.Null(payment.PaidAt);
+
+        Assert.Empty(await context.Subscriptions.ToListAsync());
+        Assert.Empty(await context.PaymentWebhookEvents.ToListAsync());
     }
 
 

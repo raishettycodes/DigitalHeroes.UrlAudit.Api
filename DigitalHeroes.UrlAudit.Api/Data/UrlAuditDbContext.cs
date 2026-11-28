@@ -118,9 +118,44 @@ public class UrlAuditDbContext : DbContext
         modelBuilder.Entity<Subscription>()
             .Property(s => s.MonthlyPrice)
             .HasPrecision(18, 2);
-        modelBuilder.Entity<Payment>()
-            .Property(p => p.Amount)
-            .HasPrecision(18, 2);
+        // -----------------------------------------------------
+        // PAYMENT CONFIGURATION
+        // -----------------------------------------------------
+
+        modelBuilder.Entity<Payment>(entity =>
+        {
+            entity.Property(p => p.Plan)
+                .HasMaxLength(50)
+                .IsRequired();
+
+            entity.Property(p => p.Amount)
+                .HasPrecision(18, 2);
+
+            entity.Property(p => p.Currency)
+                .HasMaxLength(3)
+                .IsRequired();
+
+            entity.Property(p => p.Provider)
+                .HasMaxLength(30)
+                .IsRequired();
+
+            entity.Property(p => p.OrderId)
+                .HasMaxLength(100)
+                .IsRequired();
+
+            entity.Property(p => p.PaymentId)
+                .HasMaxLength(100);
+
+            entity.Property(p => p.Signature)
+                .HasMaxLength(256);
+
+            entity.Property(p => p.Status)
+                .HasMaxLength(30)
+                .IsRequired();
+
+            entity.HasIndex(p => new { p.Provider, p.OrderId })
+                .IsUnique();
+        });
 
 
         // -----------------------------------------------------

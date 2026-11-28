@@ -136,9 +136,11 @@ public class PaymentController : ControllerBase
         }
 
         var payment = await _context.Payments
-            .FirstOrDefaultAsync(p =>
-                p.UserId == userId &&
-                p.OrderId == request.RazorpayOrderId);
+    .AsNoTracking()
+    .FirstOrDefaultAsync(p =>
+        p.UserId == userId &&
+        p.OrderId == request.RazorpayOrderId &&
+        p.Provider == "Razorpay");
 
         if (payment == null)
         {
@@ -190,9 +192,9 @@ public class PaymentController : ControllerBase
 
         if (!isValidSignature)
         {
-            payment.Status = "Failed";
-
-            await _context.SaveChangesAsync();
+            _logger.LogWarning(
+                "Invalid payment signature submitted for OrderId {OrderId}",
+                request.RazorpayOrderId);
 
             return BadRequest(new
             {
@@ -317,58 +319,190 @@ public class PaymentController : ControllerBase
             });
         }
 
-        // 9. Record the verified payment.
-        payment.PaymentId =
-            request.RazorpayPaymentId;
 
-        payment.Signature =
-            request.RazorpaySignature;
 
-        payment.Status = "Paid";
+        // 9. Atomically claim the payment and activate the subscription.
+        var paymentAlreadyVerified = false;
+        var paymentConflict = false;
 
-        payment.PaidAt =
-            DateTime.UtcNow;
+        var executionStrategy =
+            _context.Database.CreateExecutionStrategy();
 
-        // 10. Activate the subscription.
-        var subscription = await _context.Subscriptions
-            .FirstOrDefaultAsync(s =>
-                s.UserId == userId);
-
-        if (subscription == null)
+        await executionStrategy.ExecuteAsync(async () =>
         {
-            subscription = new Subscription
+            // Reset per-attempt state and discard entities from any
+            // previous execution-strategy attempt.
+            paymentAlreadyVerified = false;
+            paymentConflict = false;
+            _context.ChangeTracker.Clear();
+
+            await using var transaction =
+                await _context.Database.BeginTransactionAsync(
+                    System.Data.IsolationLevel.Serializable);
+
+            try
             {
-                UserId = userId
-            };
+                var currentPayment = await _context.Payments
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(p =>
+                        p.Id == payment.Id &&
+                        p.UserId == userId &&
+                        p.OrderId == request.RazorpayOrderId &&
+                        p.Provider == "Razorpay");
 
-            _context.Subscriptions.Add(subscription);
+                if (currentPayment == null)
+                {
+                    paymentConflict = true;
+                    await transaction.RollbackAsync();
+                    return;
+                }
+
+                // Another request may already have completed this payment.
+                if (currentPayment.Status == "Paid")
+                {
+                    if (string.Equals(
+                            currentPayment.PaymentId,
+                            request.RazorpayPaymentId,
+                            StringComparison.Ordinal))
+                    {
+                        paymentAlreadyVerified = true;
+                        await transaction.CommitAsync();
+                        return;
+                    }
+
+                    paymentConflict = true;
+                    await transaction.RollbackAsync();
+                    return;
+                }
+
+                if (currentPayment.Status != "Created")
+                {
+                    paymentConflict = true;
+                    await transaction.RollbackAsync();
+                    return;
+                }
+
+                var paidAt = DateTime.UtcNow;
+
+                // Only one request can change Created to Paid.
+                var updatedRows = await _context.Payments
+                    .Where(p =>
+                        p.Id == payment.Id &&
+                        p.UserId == userId &&
+                        p.OrderId == request.RazorpayOrderId &&
+                        p.Provider == "Razorpay" &&
+                        p.Status == "Created")
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(
+                            p => p.PaymentId,
+                            request.RazorpayPaymentId)
+                        .SetProperty(
+                            p => p.Signature,
+                            request.RazorpaySignature)
+                        .SetProperty(
+                            p => p.Status,
+                            "Paid")
+                        .SetProperty(
+                            p => p.PaidAt,
+                            paidAt));
+
+                if (updatedRows != 1)
+                {
+                    var latestPayment = await _context.Payments
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(p =>
+                            p.Id == payment.Id);
+
+                    if (latestPayment?.Status == "Paid" &&
+                        string.Equals(
+                            latestPayment.PaymentId,
+                            request.RazorpayPaymentId,
+                            StringComparison.Ordinal))
+                    {
+                        paymentAlreadyVerified = true;
+                        await transaction.CommitAsync();
+                        return;
+                    }
+
+                    paymentConflict = true;
+                    await transaction.RollbackAsync();
+                    return;
+                }
+
+                // Only the request that claimed the payment reaches here.
+                var subscription = await _context.Subscriptions
+                    .FirstOrDefaultAsync(s =>
+                        s.UserId == userId);
+
+                if (subscription == null)
+                {
+                    subscription = new Subscription
+                    {
+                        UserId = userId
+                    };
+
+                    _context.Subscriptions.Add(subscription);
+                }
+
+                subscription.Plan = plan.Name;
+                subscription.MonthlyPrice = plan.MonthlyPrice;
+                subscription.MonthlyAuditLimit = plan.MonthlyAuditLimit;
+
+                var now = DateTime.UtcNow;
+
+                var hasActiveFutureSubscription =
+                    subscription.IsActive &&
+                    subscription.Status == "Active" &&
+                    subscription.EndDate.HasValue &&
+                    subscription.EndDate.Value > now;
+
+                if (hasActiveFutureSubscription)
+                {
+                    subscription.EndDate =
+                        subscription.EndDate.Value.AddDays(30);
+                }
+                else
+                {
+                    subscription.StartDate = now;
+                    subscription.EndDate = now.AddDays(30);
+                }
+
+                subscription.IsActive = true;
+                subscription.Status = "Active";
+                subscription.PaymentProvider = "Razorpay";
+                subscription.ExternalSubscriptionId =
+                    request.RazorpayPaymentId;
+                subscription.UpdatedAt = now;
+
+                await _context.SaveChangesAsync();
+                await transaction.CommitAsync();
+            }
+            catch
+            {
+                await transaction.RollbackAsync();
+                throw;
+            }
+        });
+
+        if (paymentConflict)
+        {
+            return Conflict(new
+            {
+                message =
+                    "Payment order has already been processed with a different payment or status."
+            });
         }
-
-        subscription.Plan = plan.Name;
-        subscription.MonthlyPrice = plan.MonthlyPrice;
-        subscription.MonthlyAuditLimit = plan.MonthlyAuditLimit;
-        var subscriptionStart = DateTime.UtcNow;
-
-        subscription.StartDate = subscriptionStart;
-        subscription.EndDate = subscriptionStart.AddDays(30);
-        subscription.IsActive = true;
-        subscription.Status = "Active";
-        subscription.PaymentProvider = "Razorpay";
-        subscription.ExternalSubscriptionId =
-            request.RazorpayPaymentId;
-        subscription.UpdatedAt =
-            DateTime.UtcNow;
-
-        await _context.SaveChangesAsync();
 
         return Ok(new
         {
             success = true,
-            message =
-                "Payment verified and subscription activated.",
-            plan = subscription.Plan,
-            paymentId = payment.PaymentId
+            message = paymentAlreadyVerified
+                ? "Payment has already been verified."
+                : "Payment verified and subscription activated.",
+            plan = plan.Name,
+            paymentId = request.RazorpayPaymentId
         });
+
     }
 
     [AllowAnonymous]
@@ -412,9 +546,29 @@ public class PaymentController : ControllerBase
         }
 
         // 2. Parse Razorpay webhook payload.
-        using var document = JsonDocument.Parse(payload);
+        JsonDocument document;
 
-        var root = document.RootElement;
+        try
+        {
+            document = JsonDocument.Parse(payload);
+        }
+        catch (JsonException ex)
+        {
+            _logger.LogWarning(
+                ex,
+                "Invalid JSON in Razorpay webhook payload. EventId={EventId}",
+                eventId);
+
+            return BadRequest(new
+            {
+                success = false,
+                message = "Invalid webhook JSON payload."
+            });
+        }
+
+        using var parsedDocument = document;
+
+        var root = parsedDocument.RootElement;
 
         var eventType =
             root.TryGetProperty("event", out var eventProperty)
@@ -500,6 +654,7 @@ public class PaymentController : ControllerBase
                     throw;
                 }
             });
+
 
             return Ok(new
             {
@@ -599,6 +754,23 @@ public class PaymentController : ControllerBase
                         "Unable to verify payment with Razorpay."
                 });
         }
+        var fetchedPaymentId =
+            razorpayPayment["id"]?.ToString();
+        if (!string.Equals(
+        fetchedPaymentId,
+        razorpayPaymentId,
+        StringComparison.Ordinal))
+        {
+            _logger.LogWarning(
+                "Razorpay fetched payment ID mismatch. EventId={EventId}",
+                eventId);
+
+            return BadRequest(new
+            {
+                success = false,
+                message = "Payment ID mismatch."
+            });
+        }
 
         var fetchedOrderId =
             razorpayPayment["order_id"]?.ToString();
@@ -697,11 +869,15 @@ public class PaymentController : ControllerBase
             payment.Status,
             payment.Plan);
 
+        var paymentIdConflict = false;
+
         var executionStrategy =
      _context.Database.CreateExecutionStrategy();
 
         await executionStrategy.ExecuteAsync(async () =>
         {
+            paymentIdConflict = false;
+            _context.ChangeTracker.Clear();
             await using var transaction =
                 await _context.Database.BeginTransactionAsync(
                     System.Data.IsolationLevel.Serializable);
@@ -747,20 +923,43 @@ public class PaymentController : ControllerBase
                 webhookEvent.UserId =
                     payment.UserId;
 
-                // 11. Reload the payment while holding the transaction.
-                await _context.Entry(payment).ReloadAsync();
 
-                // Another webhook request may have completed
-                // the payment while this request was waiting.
-                if (payment.Status == "Paid")
+                // 11. Reload the payment inside the transaction.
+                var currentPayment = await _context.Payments
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(p =>
+                        p.Id == payment.Id &&
+                        p.Provider == "Razorpay" &&
+                        p.OrderId == razorpayOrderId);
+
+                if (currentPayment == null)
                 {
-                    webhookEvent.Processed = true;
+                    paymentIdConflict = true;
+                    await transaction.RollbackAsync();
+                    return;
+                }
 
-                    _logger.LogInformation(
-                        "Webhook SaveChanges starting. EventId={EventId}, WebhookEventState={WebhookEventState}, PaymentState={PaymentState}",
-                        eventId,
-                        _context.Entry(webhookEvent).State,
-                        _context.Entry(payment).State);
+                webhookEvent.UserId = currentPayment.UserId;
+
+                // 12. Handle an already-paid payment without renewing again.
+                if (currentPayment.Status == "Paid")
+                {
+                    if (!string.Equals(
+                            currentPayment.PaymentId,
+                            razorpayPaymentId,
+                            StringComparison.Ordinal))
+                    {
+                        paymentIdConflict = true;
+
+                        _logger.LogWarning(
+                            "Webhook payment ID conflict for OrderId {OrderId}.",
+                            razorpayOrderId);
+
+                        await transaction.RollbackAsync();
+                        return;
+                    }
+
+                    webhookEvent.Processed = true;
 
                     await _context.SaveChangesAsync();
                     await transaction.CommitAsync();
@@ -768,25 +967,65 @@ public class PaymentController : ControllerBase
                     return;
                 }
 
-                payment.PaymentId =
-                    razorpayPaymentId;
+                if (currentPayment.Status != "Created")
+                {
+                    paymentIdConflict = true;
+                    await transaction.RollbackAsync();
+                    return;
+                }
 
-                payment.Status = "Paid";
+                // Atomically claim the payment.
+                // Only one request can change Created to Paid.
+                var paidAt = DateTime.UtcNow;
 
-                payment.PaidAt =
-                    DateTime.UtcNow;
+                var updatedRows = await _context.Payments
+                    .Where(p =>
+                        p.Id == currentPayment.Id &&
+                        p.Provider == "Razorpay" &&
+                        p.OrderId == razorpayOrderId &&
+                        p.Status == "Created")
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(p => p.PaymentId, razorpayPaymentId)
+                        .SetProperty(p => p.Status, "Paid")
+                        .SetProperty(p => p.PaidAt, paidAt));
+
+                if (updatedRows != 1)
+                {
+                    var latestPayment = await _context.Payments
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(p =>
+                            p.Id == currentPayment.Id);
+
+                    if (latestPayment?.Status == "Paid" &&
+                        string.Equals(
+                            latestPayment.PaymentId,
+                            razorpayPaymentId,
+                            StringComparison.Ordinal))
+                    {
+                        webhookEvent.Processed = true;
+
+                        await _context.SaveChangesAsync();
+                        await transaction.CommitAsync();
+
+                        return;
+                    }
+
+                    paymentIdConflict = true;
+                    await transaction.RollbackAsync();
+                    return;
+                }
 
                 // 13. Activate or update subscription.
                 var subscription =
                     await _context.Subscriptions
                         .FirstOrDefaultAsync(s =>
-                            s.UserId == payment.UserId);
+                            s.UserId == currentPayment.UserId);
 
                 if (subscription == null)
                 {
                     subscription = new Subscription
                     {
-                        UserId = payment.UserId
+                        UserId = currentPayment.UserId
                     };
 
                     _context.Subscriptions.Add(subscription);
@@ -801,10 +1040,25 @@ public class PaymentController : ControllerBase
                 subscription.MonthlyAuditLimit =
                     plan.MonthlyAuditLimit;
 
-                var subscriptionStart = DateTime.UtcNow;
+                var now = DateTime.UtcNow;
 
-                subscription.StartDate = subscriptionStart;
-                subscription.EndDate = subscriptionStart.AddDays(30);
+                var hasActiveFutureSubscription =
+                    subscription.IsActive &&
+                    subscription.Status == "Active" &&
+                    subscription.EndDate.HasValue &&
+                    subscription.EndDate.Value > now;
+
+                if (hasActiveFutureSubscription)
+                {
+                    subscription.EndDate =
+                        subscription.EndDate.Value.AddDays(30);
+                }
+                else
+                {
+                    subscription.StartDate = now;
+                    subscription.EndDate = now.AddDays(30);
+                }
+
                 subscription.IsActive = true;
                 subscription.Status = "Active";
                 subscription.PaymentProvider =
@@ -843,6 +1097,14 @@ public class PaymentController : ControllerBase
                 throw;
             }
         });
+        if (paymentIdConflict)
+        {
+            return Conflict(new
+            {
+                success = false,
+                message = "This order has already been paid using a different payment."
+            });
+        }
         return Ok(new
         {
             success = true,
