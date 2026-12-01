@@ -189,6 +189,22 @@ public class RazorpayServiceTests
             TestWebhookSecret));
     }
 
+    [Theory]
+    [InlineData("invalid-signature")]
+    [InlineData("xyz123")]
+    [InlineData("123")]
+    public void VerifyWebhookSignature_WithMalformedSignature_ReturnsFalse(
+    string signature)
+    {
+        var service = CreateService();
+
+        Assert.False(service.VerifyWebhookSignature(
+            """{"event":"payment.captured"}""",
+            signature,
+            TestWebhookSecret));
+    }
+
+
     [Fact]
     public void VerifyWebhookSignature_WithMissingInputs_ReturnsFalse()
     {

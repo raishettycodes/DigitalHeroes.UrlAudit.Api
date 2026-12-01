@@ -1074,10 +1074,9 @@ public class PaymentController : ControllerBase
                 webhookEvent.Processed = true;
 
                 _logger.LogInformation(
-                    "Webhook SaveChanges starting. EventId={EventId}, WebhookEventState={WebhookEventState}, PaymentState={PaymentState}",
+                    "Webhook SaveChanges starting. EventId={EventId}, WebhookEventState={WebhookEventState}",
                     eventId,
-                    _context.Entry(webhookEvent).State,
-                    _context.Entry(payment).State);
+                    _context.Entry(webhookEvent).State);
 
                 await _context.SaveChangesAsync();
 
@@ -1087,11 +1086,10 @@ public class PaymentController : ControllerBase
             {
                 _logger.LogError(
                     ex,
-                    "WEBHOOK SAVE FAILED. EventId={EventId}, PaymentId={PaymentId}, OrderId={OrderId}, PaymentState={PaymentState}",
+                    "WEBHOOK SAVE FAILED. EventId={EventId}, PaymentId={PaymentId}, OrderId={OrderId}",
                     eventId,
                     razorpayPaymentId,
-                    razorpayOrderId,
-                    _context.Entry(payment).State);
+                    razorpayOrderId);
 
                 await transaction.RollbackAsync();
                 throw;
