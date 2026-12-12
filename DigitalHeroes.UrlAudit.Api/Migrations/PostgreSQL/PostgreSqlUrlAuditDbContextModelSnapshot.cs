@@ -264,6 +264,10 @@ namespace DigitalHeroes.UrlAudit.Api.Migrations.PostgreSQL
                     b.HasIndex("Provider", "OrderId")
                         .IsUnique();
 
+                    b.HasIndex("Provider", "PaymentId")
+                        .IsUnique()
+                        .HasFilter("\"PaymentId\" IS NOT NULL");
+
                     b.ToTable("Payments");
                 });
 

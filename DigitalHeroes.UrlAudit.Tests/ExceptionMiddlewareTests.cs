@@ -73,7 +73,7 @@ public class ExceptionMiddlewareTests
     }
 
     [Fact]
-    public async Task InvokeAsync_WhenNextThrows_ReturnsExceptionDetails()
+    public async Task InvokeAsync_WhenNextThrows_ReturnsGenericSafeError()
     {
         var exception = new InvalidOperationException("Something went wrong");
 
@@ -99,19 +99,20 @@ public class ExceptionMiddlewareTests
 
         Assert.False(root.GetProperty("success").GetBoolean());
         Assert.Equal(
-            "Something went wrong",
+            "An unexpected error occurred.",
             root.GetProperty("message").GetString());
 
         Assert.Equal(
-            nameof(InvalidOperationException),
-            root.GetProperty("exception").GetString());
+            StatusCodes.Status500InternalServerError,
+            root.GetProperty("statusCode").GetInt32());
 
-        Assert.True(root.TryGetProperty("stackTrace", out var stackTrace));
-        Assert.False(string.IsNullOrWhiteSpace(stackTrace.GetString()));
+        Assert.False(root.TryGetProperty("exception", out _));
+        Assert.False(root.TryGetProperty("innerException", out _));
+        Assert.False(root.TryGetProperty("stackTrace", out _));
     }
 
     [Fact]
-    public async Task InvokeAsync_WhenNextThrowsWithInnerException_ReturnsInnerExceptionMessage()
+    public async Task InvokeAsync_WhenNextThrowsWithInnerException_DoesNotExposeInnerException()
     {
         var innerException = new ArgumentException("Inner failure");
 
@@ -140,8 +141,10 @@ public class ExceptionMiddlewareTests
         var root = document.RootElement;
 
         Assert.Equal(
-            "Inner failure",
-            root.GetProperty("innerException").GetString());
+            "An unexpected error occurred.",
+            root.GetProperty("message").GetString());
+
+        Assert.False(root.TryGetProperty("innerException", out _));
     }
 
     [Fact]

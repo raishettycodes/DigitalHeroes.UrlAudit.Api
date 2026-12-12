@@ -1,4 +1,4 @@
-﻿using System.Text.Json;
+using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 
@@ -65,10 +65,8 @@ namespace DigitalHeroes.UrlAudit.Api.Middleware
             var response = new
             {
                 Success = false,
-                Message = exception.Message,
-                Exception = exception.GetType().Name,
-                InnerException = exception.InnerException?.Message,
-                StackTrace = exception.StackTrace
+                Message = "An unexpected error occurred.",
+                StatusCode = StatusCodes.Status500InternalServerError
             };
 
             await context.Response.WriteAsJsonAsync(response);

@@ -36,10 +36,6 @@ try
     {
         builder.WebHost.UseUrls($"http://0.0.0.0:{renderPort}");
     }
-    else
-    {
-        builder.WebHost.UseUrls("http://0.0.0.0:8080");
-    }
 
 
     builder.Services.Configure<RazorpayOptions>(
@@ -66,10 +62,7 @@ try
             {
                 policy
                     .WithOrigins(
-                        "https://wonderful-sea-0b0123710.6.azurestaticapps.net",
-                        "https://digitalheroes-url-audit-ui.onrender.com",
-                        "http://localhost:4200",
-                        "https://localhost:4200"
+                        "https://digitalheroes-url-audit-ui.onrender.com"
                     )
                     .AllowAnyHeader()
                     .AllowAnyMethod();
@@ -266,13 +259,21 @@ builder.Services.AddScoped<UrlAuditDbContext>(serviceProvider =>
     app.UseSerilogRequestLogging();
 
     // Configure the HTTP request pipeline.
+    if (app.Environment.IsDevelopment())
+    {
+        app.UseSwagger();
+        app.UseSwaggerUI();
+    }
 
-   app.UseSwagger();
-   app.UseSwaggerUI();
     app.MapGet("/", () => "DigitalHeroes URL Audit API is running successfully.");
 
 
-    app.UseHttpsRedirection();
+
+    if (!app.Environment.IsDevelopment())
+    {
+        app.UseHsts();
+    }
+
     app.Use(async (context, next) =>
     {
         context.Response.Headers["X-Content-Type-Options"] = "nosniff";
@@ -283,6 +284,8 @@ builder.Services.AddScoped<UrlAuditDbContext>(serviceProvider =>
 
         await next();
     });
+
+    app.UseHttpsRedirection();
     app.UseCors("AllowAngular");
     app.UseAuthentication();
     app.UseRateLimiter();

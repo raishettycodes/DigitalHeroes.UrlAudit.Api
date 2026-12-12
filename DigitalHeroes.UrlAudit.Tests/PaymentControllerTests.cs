@@ -1493,6 +1493,133 @@ public class PaymentControllerTests
             "pay_test123",
             subscription.ExternalSubscriptionId);
     }
+
+
+    [Fact]
+    public async Task VerifyPayment_WhenFreeSubscriptionUpgradedToPaid_StartsNewThirtyDayPeriod()
+    {
+        var setup = await CreateSqliteContext();
+        await using var context = setup.Context;
+        await using var connection = setup.Connection;
+
+        context.Users.Add(new User
+        {
+            Id = 1,
+            FullName = "Test User",
+            Email = "test@example.com",
+            PasswordHash = "test-password"
+        });
+
+        await context.SaveChangesAsync();
+
+        // Represents the Free plan after paid subscription expiry.
+        context.Subscriptions.Add(new Subscription
+        {
+            UserId = 1,
+            Plan = PlanDefinitions.Free,
+            MonthlyPrice = 0,
+            MonthlyAuditLimit = 100,
+            StartDate = DateTime.UtcNow.AddDays(-5),
+            EndDate = null,
+            IsActive = true,
+            Status = "Active"
+        });
+
+        context.Payments.Add(new Payment
+        {
+            UserId = 1,
+            Plan = PlanDefinitions.Starter,
+            Amount = 199,
+            Currency = "INR",
+            Provider = "Razorpay",
+            OrderId = "order_reactivation",
+            Status = "Created"
+        });
+
+        await context.SaveChangesAsync();
+
+        var razorpayOptions = Options.Create(new RazorpayOptions
+        {
+            KeyId = "test-key-id",
+            KeySecret = "test-key-secret",
+            WebhookSecret = "test-webhook-secret"
+        });
+
+        var razorpayService = new Mock<RazorpayService>(razorpayOptions);
+
+        razorpayService
+            .Setup(x => x.FetchPayment("pay_reactivation"))
+            .Returns(CreateFakeRazorpayPayment(
+                "pay_reactivation",
+                "order_reactivation"));
+
+        var controller = new PaymentController(
+            context,
+            razorpayService.Object,
+            razorpayOptions,
+            NullLogger<PaymentController>.Instance);
+
+        var identity = new ClaimsIdentity(
+            new[]
+            {
+            new Claim(ClaimTypes.NameIdentifier, "1")
+            },
+            "TestAuthentication");
+
+        controller.ControllerContext = new ControllerContext
+        {
+            HttpContext = new DefaultHttpContext
+            {
+                User = new ClaimsPrincipal(identity)
+            }
+        };
+
+        var signature = CreatePaymentSignature(
+            "order_reactivation",
+            "pay_reactivation",
+            "test-key-secret");
+
+        var verificationStartedAt = DateTime.UtcNow;
+
+        var result = await controller.VerifyPayment(
+            new VerifyPaymentRequest
+            {
+                Plan = PlanDefinitions.Starter,
+                RazorpayOrderId = "order_reactivation",
+                RazorpayPaymentId = "pay_reactivation",
+                RazorpaySignature = signature
+            });
+
+        var verificationCompletedAt = DateTime.UtcNow;
+
+        var okResult = Assert.IsType<OkObjectResult>(result);
+        Assert.Equal(StatusCodes.Status200OK, okResult.StatusCode);
+
+        var payment = await context.Payments
+            .SingleAsync(x => x.OrderId == "order_reactivation");
+
+        Assert.Equal("Paid", payment.Status);
+        Assert.Equal("pay_reactivation", payment.PaymentId);
+
+        var subscription = await context.Subscriptions
+            .SingleAsync(x => x.UserId == 1);
+
+        Assert.Equal(PlanDefinitions.Starter, subscription.Plan);
+        Assert.Equal(199, subscription.MonthlyPrice);
+        Assert.Equal(500, subscription.MonthlyAuditLimit);
+        Assert.True(subscription.IsActive);
+        Assert.Equal("Active", subscription.Status);
+
+        Assert.InRange(
+            subscription.StartDate,
+            verificationStartedAt,
+            verificationCompletedAt);
+
+        Assert.Equal(
+            subscription.StartDate.AddDays(30),
+            subscription.EndDate);
+    }
+
     private static string CreatePaymentSignature(
     string orderId,
     string paymentId,
@@ -2411,6 +2538,114 @@ public class PaymentControllerTests
         Assert.Equal("payment.captured", webhookEvent.EventType);
         Assert.True(webhookEvent.Processed);
     }
+
+
+    [Fact]
+    public async Task Webhook_PaymentCaptured_WhenSubscriptionInsertFails_RollsBackPaymentAndWebhookEvent()
+    {
+        var setup = await CreateSqliteContext();
+        await using var context = setup.Context;
+        await using var connection = setup.Connection;
+
+        context.Users.Add(new User
+        {
+            Id = 1,
+            FullName = "Test User",
+            Email = "test@example.com",
+            PasswordHash = "test-password"
+        });
+
+        context.Payments.Add(new Payment
+        {
+            UserId = 1,
+            Plan = PlanDefinitions.Starter,
+            Amount = 199,
+            Currency = "INR",
+            Provider = "Razorpay",
+            OrderId = "order_rollback123",
+            Status = "Created"
+        });
+
+        await context.SaveChangesAsync();
+
+        // Force the subscription insert to fail.
+        await context.Database.ExecuteSqlRawAsync("""
+        CREATE TRIGGER FailSubscriptionInsert
+        BEFORE INSERT ON "Subscriptions"
+        BEGIN
+            SELECT RAISE(ABORT, 'Simulated subscription insert failure');
+        END;
+        """);
+
+        var razorpayOptions = Options.Create(
+            new RazorpayOptions
+            {
+                KeyId = "test-key-id",
+                KeySecret = "test-key-secret",
+                WebhookSecret = "test-webhook-secret"
+            });
+
+        var razorpayServiceMock = new Mock<RazorpayService>(razorpayOptions);
+
+        razorpayServiceMock
+            .Setup(x => x.FetchPayment("pay_rollback123"))
+            .Returns(CreateFakeRazorpayPayment(
+                "pay_rollback123",
+                "order_rollback123",
+                19900,
+                "INR",
+                "captured"));
+
+        var controller = new PaymentController(
+            context,
+            razorpayServiceMock.Object,
+            razorpayOptions,
+            NullLogger<PaymentController>.Instance);
+
+        var payload = """
+    {
+        "event": "payment.captured",
+        "payload": {
+            "payment": {
+                "entity": {
+                    "id": "pay_rollback123",
+                    "order_id": "order_rollback123"
+                }
+            }
+        }
+    }
+    """;
+
+        controller.ControllerContext = new ControllerContext
+        {
+            HttpContext = new DefaultHttpContext()
+        };
+
+        controller.Request.Body =
+            new MemoryStream(Encoding.UTF8.GetBytes(payload));
+
+        controller.Request.Headers["X-Razorpay-Signature"] =
+            CreateWebhookSignature(payload, "test-webhook-secret");
+
+        controller.Request.Headers["X-Razorpay-Event-Id"] =
+            "evt_rollback123";
+
+        await Assert.ThrowsAsync<DbUpdateException>(
+            () => controller.Webhook());
+
+        // Clear tracked entities to verify actual database state.
+        context.ChangeTracker.Clear();
+
+        var payment = await context.Payments.SingleAsync();
+
+        Assert.Equal("Created", payment.Status);
+        Assert.Null(payment.PaymentId);
+        Assert.Null(payment.PaidAt);
+
+        Assert.Empty(await context.Subscriptions.ToListAsync());
+        Assert.Empty(await context.PaymentWebhookEvents.ToListAsync());
+    }
+
     [Fact]
     public async Task Webhook_PaymentCaptured_WhenPaymentAlreadyPaid_ReturnsOkWithoutCreatingDuplicateSubscription()
     {

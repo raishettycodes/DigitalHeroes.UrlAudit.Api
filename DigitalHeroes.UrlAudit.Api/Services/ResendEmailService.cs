@@ -2,6 +2,7 @@
 using Microsoft.Extensions.Configuration;
 using Resend;
 using Microsoft.Extensions.Logging;
+using System.Text.Encodings.Web;
 
 namespace DigitalHeroes.UrlAudit.Api.Services
 {
@@ -34,6 +35,8 @@ namespace DigitalHeroes.UrlAudit.Api.Services
                     "Resend:FromEmail is not configured.");
             }
 
+            var encodedResetLink = HtmlEncoder.Default.Encode(resetLink);
+
             var message = new EmailMessage();
 
             message.From = fromEmail;
@@ -46,9 +49,9 @@ namespace DigitalHeroes.UrlAudit.Api.Services
                 <p>We received a request to reset your password.</p>
 
                 <p>
-                    <a href="{resetLink}">
-                        Reset your password
-                    </a>
+                   <a href="{encodedResetLink}">
+                      Reset your password
+                   </a>
                 </p>
 
                 <p>

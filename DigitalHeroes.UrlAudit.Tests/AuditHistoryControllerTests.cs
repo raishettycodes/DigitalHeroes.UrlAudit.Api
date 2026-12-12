@@ -5,6 +5,7 @@ using DigitalHeroes.UrlAudit.Api.Models;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using System.Security.Claims;
 
 namespace DigitalHeroes.UrlAudit.Tests;
@@ -26,7 +27,7 @@ public class AuditHistoryControllerTests
         int? userId = null)
     {
         var controller =
-            new AuditHistoryController(context);
+            new AuditHistoryController(context, NullLogger<AuditHistoryController>.Instance);
 
         ClaimsIdentity identity;
 

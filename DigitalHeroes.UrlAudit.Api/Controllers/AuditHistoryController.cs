@@ -1,4 +1,4 @@
-﻿using System.Security.Claims;
+using System.Security.Claims;
 
 using DigitalHeroes.UrlAudit.Api.Data;
 using DigitalHeroes.UrlAudit.Api.DTOs;
@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.Extensions.Logging;
 
 namespace DigitalHeroes.UrlAudit.Api.Controllers;
 
@@ -16,11 +17,14 @@ namespace DigitalHeroes.UrlAudit.Api.Controllers;
 public class AuditHistoryController : ControllerBase
 {
     private readonly UrlAuditDbContext _context;
+    private readonly ILogger<AuditHistoryController> _logger;
 
     public AuditHistoryController(
-        UrlAuditDbContext context)
+        UrlAuditDbContext context,
+        ILogger<AuditHistoryController> logger)
     {
         _context = context;
+        _logger = logger;
     }
 
     // GET /api/AuditHistory
@@ -137,14 +141,14 @@ public class AuditHistoryController : ControllerBase
         }
         catch (Exception ex)
         {
+            _logger.LogError(ex, "An error occurred while processing audit history request.");
             return StatusCode(
                 StatusCodes.Status500InternalServerError,
                 new
                 {
                     Success = false,
                     Message =
-                        "An error occurred while retrieving audit history.",
-                    Detail = ex.Message
+                        "An error occurred while retrieving audit history."
                 });
         }
     }
@@ -197,14 +201,14 @@ public class AuditHistoryController : ControllerBase
         }
         catch (Exception ex)
         {
+            _logger.LogError(ex, "An error occurred while processing audit history request.");
             return StatusCode(
                 StatusCodes.Status500InternalServerError,
                 new
                 {
                     Success = false,
                     Message =
-                        "An error occurred while retrieving website history.",
-                    Detail = ex.Message
+                        "An error occurred while retrieving website history."
                 });
         }
     }
@@ -260,14 +264,14 @@ public class AuditHistoryController : ControllerBase
         }
         catch (Exception ex)
         {
+            _logger.LogError(ex, "An error occurred while processing audit history request.");
             return StatusCode(
                 StatusCodes.Status500InternalServerError,
                 new
                 {
                     Success = false,
                     Message =
-                        "An error occurred while deleting the audit.",
-                    Detail = ex.Message
+                        "An error occurred while deleting the audit."
                 });
         }
     }
@@ -314,14 +318,14 @@ public class AuditHistoryController : ControllerBase
         }
         catch (Exception ex)
         {
+            _logger.LogError(ex, "An error occurred while processing audit history request.");
             return StatusCode(
                 StatusCodes.Status500InternalServerError,
                 new
                 {
                     Success = false,
                     Message =
-                        "An error occurred while retrieving the audit.",
-                    Detail = ex.Message
+                        "An error occurred while retrieving the audit."
                 });
         }
     }

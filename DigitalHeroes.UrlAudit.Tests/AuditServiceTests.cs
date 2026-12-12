@@ -398,6 +398,98 @@ public class AuditServiceTests
             await context.AuditHistories.CountAsync());
     }
 
+    [Fact]
+    public async Task AuditUrlAsync_WhenMonthlyLimitIsUnlimited_AllowsAudit()
+    {
+        // Arrange
+        var dbOptions = new DbContextOptionsBuilder<UrlAuditDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+
+        await using var context = new UrlAuditDbContext(dbOptions);
+
+        var userId = 1;
+        var websiteId = 1;
+
+        context.Subscriptions.Add(new Subscription
+        {
+            UserId = userId,
+            Plan = "Agency",
+            MonthlyAuditLimit = -1,
+            MonthlyPrice = 1499,
+            IsActive = true,
+            Status = "Active",
+            StartDate = DateTime.UtcNow,
+            CreatedAt = DateTime.UtcNow,
+            UpdatedAt = DateTime.UtcNow
+        });
+
+        context.Websites.Add(new Website
+        {
+            Id = websiteId,
+            Name = "Test Website",
+            Url = "https://example.com",
+            UserId = userId
+        });
+
+        // Existing successful audits must not block an unlimited plan.
+        context.AuditHistories.AddRange(
+            Enumerable.Range(1, 105).Select(_ => new AuditHistory
+            {
+                WebsiteId = websiteId,
+                Url = "https://example.com",
+                IsReachable = true,
+                CreatedAt = DateTime.UtcNow,
+                StatusCode = 200
+            }));
+
+        await context.SaveChangesAsync();
+
+        var handler = new Mock<HttpMessageHandler>();
+
+        handler.Protected()
+            .Setup<Task<HttpResponseMessage>>(
+                "SendAsync",
+                ItExpr.IsAny<HttpRequestMessage>(),
+                ItExpr.IsAny<CancellationToken>())
+            .ReturnsAsync(new HttpResponseMessage(
+                System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent("<html><title>Test</title></html>")
+            });
+
+        using var httpClient = new HttpClient(handler.Object);
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+
+        var options = Options.Create(new AuditSettings
+        {
+            TimeoutSeconds = 5,
+            CacheDurationMinutes = 5
+        });
+
+        var service = new AuditService(
+            httpClient,
+            cache,
+            NullLogger<AuditService>.Instance,
+            options,
+            context,
+            new SeoAuditService());
+
+        // Act
+        var result = await service.AuditUrlAsync(
+            "https://new-example.com",
+            userId);
+
+        // Assert
+        Assert.True(result.Success);
+
+        handler.Protected().Verify(
+            "SendAsync",
+            Times.Once(),
+            ItExpr.IsAny<HttpRequestMessage>(),
+            ItExpr.IsAny<CancellationToken>());
+    }
+
 
 }
 

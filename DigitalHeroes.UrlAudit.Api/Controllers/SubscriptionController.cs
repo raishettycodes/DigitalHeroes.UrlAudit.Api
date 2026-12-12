@@ -89,14 +89,22 @@ public class SubscriptionController : ControllerBase
         }
 
         var now = DateTime.UtcNow;
-        // Expire paid subscriptions automatically
+
+        // Automatically move expired paid subscriptions to Free.
         if (subscription.MonthlyPrice > 0 &&
             subscription.EndDate.HasValue &&
-            subscription.EndDate.Value <= now &&
-            subscription.IsActive)
+            subscription.EndDate.Value <= now)
         {
-            subscription.IsActive = false;
-            subscription.Status = "Expired";
+            var freePlan =
+                PlanDefinitions.Plans[PlanDefinitions.Free];
+
+            subscription.Plan = freePlan.Name;
+            subscription.MonthlyPrice = freePlan.MonthlyPrice;
+            subscription.MonthlyAuditLimit = freePlan.MonthlyAuditLimit;
+            subscription.StartDate = now;
+            subscription.EndDate = null;
+            subscription.IsActive = true;
+            subscription.Status = "Active";
             subscription.UpdatedAt = now;
 
             await _context.SaveChangesAsync();

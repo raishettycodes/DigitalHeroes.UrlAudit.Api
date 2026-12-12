@@ -51,6 +51,9 @@ namespace DigitalHeroes.UrlAudit.Api.Services
             if (user == null)
                 return null;
 
+            if (!user.IsActive)
+                return null;
+
 
             var result = _passwordHasher.VerifyHashedPassword(
                 user,
@@ -69,25 +72,30 @@ namespace DigitalHeroes.UrlAudit.Api.Services
                 Email = user.Email
             };
         }
+
         public async Task<string?> CreatePasswordResetTokenAsync(
-    ForgotPasswordRequestDto request)
+            ForgotPasswordRequestDto request)
         {
             var user = await _context.Users
                 .FirstOrDefaultAsync(x => x.Email == request.Email);
 
             // Do not reveal whether the email exists.
-            if (user == null)
+            if (user == null || !user.IsActive)
                 return null;
 
-            // Invalidate any previous unused tokens for this user.
+            var frontendBaseUrl =
+                _configuration["PasswordReset:FrontendBaseUrl"];
+
+            if (string.IsNullOrWhiteSpace(frontendBaseUrl))
+            {
+                throw new InvalidOperationException(
+                    "PasswordReset:FrontendBaseUrl is not configured.");
+            }
+
+            // Keep previous tokens valid until email delivery succeeds.
             var existingTokens = await _context.PasswordResetTokens
                 .Where(x => x.UserId == user.Id && !x.IsUsed)
                 .ToListAsync();
-
-            foreach (var existingToken in existingTokens)
-            {
-                existingToken.IsUsed = true;
-            }
 
             var rawToken = WebEncoders.Base64UrlEncode(
                 RandomNumberGenerator.GetBytes(32));
@@ -106,57 +114,81 @@ namespace DigitalHeroes.UrlAudit.Api.Services
             };
 
             _context.PasswordResetTokens.Add(resetToken);
-
             await _context.SaveChangesAsync();
-
-            var frontendBaseUrl =
-                _configuration["PasswordReset:FrontendBaseUrl"];
-
-            if (string.IsNullOrWhiteSpace(frontendBaseUrl))
-            {
-                throw new InvalidOperationException(
-                    "PasswordReset:FrontendBaseUrl is not configured.");
-            }
 
             var resetLink =
                 $"{frontendBaseUrl.TrimEnd('/')}/reset-password?token={Uri.EscapeDataString(rawToken)}";
 
-            _logger.LogInformation(
-    "===== AUTH SERVICE CALLING EMAIL SERVICE FOR {Email} =====",
-    user.Email);
-            await _emailService.SendPasswordResetEmailAsync(
-                user.Email,
-                resetLink);
+            try
+            {
+                _logger.LogInformation("Sending password reset email.");
+
+                await _emailService.SendPasswordResetEmailAsync(
+                    user.Email,
+                    resetLink);
+            }
+            catch
+            {
+                // Invalidate the new token if email delivery fails.
+                resetToken.IsUsed = true;
+                await _context.SaveChangesAsync();
+
+                // Let ExceptionMiddleware handle the original failure.
+                throw;
+            }
+
+            // Invalidate previous tokens only after successful delivery.
+            foreach (var existingToken in existingTokens)
+            {
+                existingToken.IsUsed = true;
+            }
+
+            await _context.SaveChangesAsync();
 
             return rawToken;
         }
+
         public async Task<bool> ResetPasswordAsync(
-            ResetPasswordRequestDto request)
+    ResetPasswordRequestDto request)
         {
             var tokenHash = Convert.ToHexString(
                 SHA256.HashData(
                     Encoding.UTF8.GetBytes(request.Token)));
 
+            await using var transaction =
+                await _context.Database.BeginTransactionAsync();
+
+            var claimed = await _context.PasswordResetTokens
+                .Where(x =>
+                    x.TokenHash == tokenHash &&
+                    !x.IsUsed &&
+                    x.ExpiresAt > DateTime.UtcNow)
+                .ExecuteUpdateAsync(setters =>
+                    setters.SetProperty(x => x.IsUsed, true));
+
+            if (claimed != 1)
+            {
+                await transaction.RollbackAsync();
+                return false;
+            }
+
             var resetToken = await _context.PasswordResetTokens
                 .Include(x => x.User)
-                .FirstOrDefaultAsync(x =>
-                    x.TokenHash == tokenHash &&
-                    !x.IsUsed);
+                .SingleOrDefaultAsync(x => x.TokenHash == tokenHash);
 
             if (resetToken == null)
+            {
+                await transaction.RollbackAsync();
                 return false;
-
-            if (resetToken.ExpiresAt <= DateTime.UtcNow)
-                return false;
+            }
 
             resetToken.User.PasswordHash =
                 _passwordHasher.HashPassword(
                     resetToken.User,
                     request.NewPassword);
 
-            resetToken.IsUsed = true;
-
             await _context.SaveChangesAsync();
+            await transaction.CommitAsync();
 
             return true;
         }

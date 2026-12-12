@@ -1,3 +1,4 @@
+using DigitalHeroes.UrlAudit.Api.Configuration;
 using DigitalHeroes.UrlAudit.Api.Controllers;
 using DigitalHeroes.UrlAudit.Api.Data;
 using DigitalHeroes.UrlAudit.Api.DTOs;
@@ -677,15 +678,16 @@ public class SubscriptionControllerTests
             await context.Subscriptions.ToListAsync());
     }
 
+
     [Fact]
-    public async Task GetUsage_WhenPaidSubscriptionIsExpired_MarksSubscriptionExpired()
+    public async Task GetUsage_WhenPaidSubscriptionIsExpired_MovesSubscriptionToFreePlan()
     {
         await using var context = CreateContext();
 
         context.Subscriptions.Add(new Subscription
         {
             UserId = 1,
-            Plan = DigitalHeroes.UrlAudit.Api.Configuration.PlanDefinitions.Starter,
+            Plan = PlanDefinitions.Starter,
             MonthlyPrice = 199,
             MonthlyAuditLimit = 500,
             StartDate = DateTime.UtcNow.AddMonths(-1),
@@ -694,6 +696,32 @@ public class SubscriptionControllerTests
             Status = "Active"
         });
 
+        var website = new Website
+        {
+            Name = "Test Website",
+            Url = "https://example.com",
+            UserId = 1,
+            IsActive = true
+        };
+
+        context.Websites.Add(website);
+        await context.SaveChangesAsync();
+
+        var auditDate = DateTime.UtcNow;
+
+        var audits = Enumerable.Range(1, 120)
+            .Select(_ => new AuditHistory
+            {
+                WebsiteId = website.Id,
+                Url = website.Url,
+                StatusCode = 200,
+                ResponseTimeMs = 100,
+                IsReachable = true,
+                Message = "OK",
+                CreatedAt = auditDate
+            });
+
+        context.AuditHistories.AddRange(audits);
         await context.SaveChangesAsync();
 
         var controller = CreateController(context, 1);
@@ -703,19 +731,29 @@ public class SubscriptionControllerTests
         var okResult = Assert.IsType<OkObjectResult>(result);
         var usage = Assert.IsType<SubscriptionDto>(okResult.Value);
 
-        Assert.Equal(
-            DigitalHeroes.UrlAudit.Api.Configuration.PlanDefinitions.Starter,
-            usage.Plan);
+        Assert.Equal(PlanDefinitions.Free, usage.Plan);
+        Assert.Equal(0, usage.MonthlyPrice);
+        Assert.Equal(100, usage.MonthlyAuditLimit);
+        Assert.True(usage.IsActive);
+        Assert.Equal("Active", usage.Status);
+        Assert.Null(usage.EndDate);
 
-        Assert.False(usage.IsActive);
-        Assert.Equal("Expired", usage.Status);
+        // Existing monthly usage must be preserved after downgrade.
+        Assert.Equal(120, usage.AuditsUsed);
+        Assert.Equal(0, usage.RemainingAudits);
+        Assert.Equal(100, usage.UsagePercentage);
 
         var subscription = await context.Subscriptions
             .SingleAsync(x => x.UserId == 1);
 
-        Assert.False(subscription.IsActive);
-        Assert.Equal("Expired", subscription.Status);
+        Assert.Equal(PlanDefinitions.Free, subscription.Plan);
+        Assert.Equal(0, subscription.MonthlyPrice);
+        Assert.Equal(100, subscription.MonthlyAuditLimit);
+        Assert.True(subscription.IsActive);
+        Assert.Equal("Active", subscription.Status);
+        Assert.Null(subscription.EndDate);
     }
+
 
     [Fact]
     public async Task Upgrade_WithInvalidUserIdentity_ReturnsUnauthorized()

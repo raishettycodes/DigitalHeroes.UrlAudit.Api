@@ -733,8 +733,9 @@ public class PaymentController : ControllerBase
         // 6. Find our original payment record.
         var payment =
             await _context.Payments
-                .FirstOrDefaultAsync(p =>
-                    p.OrderId == razorpayOrderId);
+               .FirstOrDefaultAsync(p =>
+    p.OrderId == razorpayOrderId &&
+    p.Provider == "Razorpay");
 
         _logger.LogInformation(
             "Webhook payment lookup. EventId={EventId}, OrderId={OrderId}, PaymentFound={PaymentFound}, PaymentStatus={PaymentStatus}, Plan={Plan}",

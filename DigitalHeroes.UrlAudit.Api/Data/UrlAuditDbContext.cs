@@ -155,6 +155,9 @@ public class UrlAuditDbContext : DbContext
 
             entity.HasIndex(p => new { p.Provider, p.OrderId })
                 .IsUnique();
+            entity.HasIndex(p => new { p.Provider, p.PaymentId })
+                 .IsUnique()
+                 .HasFilter("\"PaymentId\" IS NOT NULL");
         });
 
 
