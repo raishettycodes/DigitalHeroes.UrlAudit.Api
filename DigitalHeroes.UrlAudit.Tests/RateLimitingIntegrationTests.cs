@@ -1,7 +1,11 @@
+using System.IdentityModel.Tokens.Jwt;
+using System.Security.Claims;
+using System.Text;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.IdentityModel.Tokens;
 using System.Net;
 
 namespace DigitalHeroes.UrlAudit.Tests;
@@ -96,6 +100,46 @@ public sealed class RateLimitingIntegrationTests
             ipBSixthResponse.Response.StatusCode);
     }
 
+    [Fact]
+    public async Task FixedPolicy_DifferentAuthenticatedUsers_HaveIndependentLimits()
+    {
+        const string sharedIp = "192.0.2.30";
+        const string userA = "rate-limit-user-A";
+        const string userB = "rate-limit-user-B";
+
+        for (var i = 0; i < 5; i++)
+        {
+            var response = await SendAuthenticatedFromIpAsync(userA, sharedIp);
+
+            Assert.Equal(
+                StatusCodes.Status200OK,
+                response.Response.StatusCode);
+        }
+
+        var userASixthResponse =
+            await SendAuthenticatedFromIpAsync(userA, sharedIp);
+
+        Assert.Equal(
+            StatusCodes.Status429TooManyRequests,
+            userASixthResponse.Response.StatusCode);
+
+        for (var i = 0; i < 5; i++)
+        {
+            var response = await SendAuthenticatedFromIpAsync(userB, sharedIp);
+
+            Assert.Equal(
+                StatusCodes.Status200OK,
+                response.Response.StatusCode);
+        }
+
+        var userBSixthResponse =
+            await SendAuthenticatedFromIpAsync(userB, sharedIp);
+
+        Assert.Equal(
+            StatusCodes.Status429TooManyRequests,
+            userBSixthResponse.Response.StatusCode);
+    }
+
     private Task<HttpContext> SendFromIpAsync(string ipAddress)
     {
         return _factory.Server.SendAsync(context =>
@@ -108,5 +152,47 @@ public sealed class RateLimitingIntegrationTests
             context.Request.Scheme = "https";
             context.Request.Host = new HostString("localhost");
         });
+    }
+
+    private Task<HttpContext> SendAuthenticatedFromIpAsync(
+        string userId,
+        string ipAddress)
+    {
+        var token = CreateToken(userId);
+
+        return _factory.Server.SendAsync(context =>
+        {
+            context.Connection.RemoteIpAddress =
+                IPAddress.Parse(ipAddress);
+
+            context.Request.Method = HttpMethods.Get;
+            context.Request.Path = "/__test/rate-limit";
+            context.Request.Scheme = "https";
+            context.Request.Host = new HostString("localhost");
+            context.Request.Headers.Authorization = $"Bearer {token}";
+        });
+    }
+
+    private static string CreateToken(string userId)
+    {
+        var key = new SymmetricSecurityKey(
+            Encoding.UTF8.GetBytes(JwtTestApplicationFactory.TestSigningKey));
+
+        var credentials = new SigningCredentials(
+            key,
+            SecurityAlgorithms.HmacSha256);
+
+        var token = new JwtSecurityToken(
+            issuer: JwtTestApplicationFactory.TestIssuer,
+            audience: JwtTestApplicationFactory.TestAudience,
+            claims: new[]
+            {
+                new Claim(ClaimTypes.NameIdentifier, userId)
+            },
+            notBefore: DateTime.UtcNow.AddMinutes(-1),
+            expires: DateTime.UtcNow.AddMinutes(10),
+            signingCredentials: credentials);
+
+        return new JwtSecurityTokenHandler().WriteToken(token);
     }
 }
