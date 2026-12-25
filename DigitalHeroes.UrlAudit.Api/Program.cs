@@ -70,8 +70,23 @@ try
         });
     });
     builder.Services.AddControllers();
-    builder.Services.Configure<JwtSettings>(
-    builder.Configuration.GetSection("Jwt"));
+    builder.Services.AddOptions<JwtSettings>()
+    .Bind(builder.Configuration.GetSection("Jwt"))
+    .Validate(
+        settings => !string.IsNullOrWhiteSpace(settings.Key)
+            && Encoding.UTF8.GetByteCount(settings.Key) >= 32,
+        "JWT signing key must contain at least 32 bytes.")
+    .Validate(
+        settings => !string.IsNullOrWhiteSpace(settings.Issuer),
+        "JWT issuer must be configured.")
+    .Validate(
+        settings => !string.IsNullOrWhiteSpace(settings.Audience),
+        "JWT audience must be configured.")
+    .Validate(
+        settings => settings.ExpiryMinutes >= 1
+            && settings.ExpiryMinutes <= 1440,
+        "JWT expiry must be between 1 and 1440 minutes.")
+    .ValidateOnStart();
     var databaseProvider =
     builder.Configuration["DatabaseProvider"] ?? "SqlServer";
 
