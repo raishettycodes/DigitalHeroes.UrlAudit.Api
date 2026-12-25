@@ -221,28 +221,34 @@ public class AuditService
 
         var now = DateTime.UtcNow;
 
-        // Paid subscription expiry check
+       // Automatically downgrade expired paid subscriptions to Free.
         if (subscription.MonthlyPrice > 0 &&
             subscription.EndDate.HasValue &&
             subscription.EndDate.Value <= now)
         {
-            subscription.IsActive = false;
-            subscription.Status = "Expired";
+            var previousPlan = subscription.Plan;
+            var previousEndDate = subscription.EndDate;
+
+            var freePlan =
+                PlanDefinitions.Plans[PlanDefinitions.Free];
+
+            subscription.Plan = freePlan.Name;
+            subscription.MonthlyPrice = freePlan.MonthlyPrice;
+            subscription.MonthlyAuditLimit = freePlan.MonthlyAuditLimit;
+            subscription.StartDate = now;
+            subscription.EndDate = null;
+            subscription.IsActive = true;
+            subscription.Status = "Active";
             subscription.UpdatedAt = now;
 
             await _context.SaveChangesAsync();
 
             _logger.LogInformation(
-                "Subscription expired. UserId: {UserId}, Plan: {Plan}, EndDate: {EndDate}",
+                "Expired subscription downgraded to Free. UserId: {UserId}, PreviousPlan: {PreviousPlan}, PreviousEndDate: {PreviousEndDate}",
                 userId,
-                subscription.Plan,
-                subscription.EndDate);
-
-            return CreateFailureResponse(
-                normalizedUrl,
-                "Your subscription has expired. Please renew your plan to continue auditing.");
+                previousPlan,
+                previousEndDate);
         }
-
         if (!subscription.IsActive)
         {
             return CreateFailureResponse(
