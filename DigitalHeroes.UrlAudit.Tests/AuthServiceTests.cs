@@ -12,6 +12,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Data.Sqlite;
 using System.Security.Cryptography;
 using System.Text;
+using Microsoft.AspNetCore.Identity;
 
 namespace DigitalHeroes.UrlAudit.Tests;
 
@@ -185,6 +186,59 @@ public class AuthServiceTests
             Assert.False(string.IsNullOrWhiteSpace(result.Token));
             Assert.Equal("Login User", result.FullName);
             Assert.Equal("login@example.com", result.Email);
+        }
+    }
+
+    [Fact]
+    public async Task LoginAsync_WithLegacyPasswordHash_UpgradesHash()
+    {
+        var (context, service) = CreateService();
+
+        await using (context)
+        {
+            const string password = "Test@12345";
+
+            await service.RegisterAsync(new RegisterRequestDto
+            {
+                FullName = "Legacy User",
+                Email = "legacy@example.com",
+                Password = password
+            });
+
+            var user = await context.Users
+                .SingleAsync(x => x.Email == "legacy@example.com");
+
+            var legacyHasher = new PasswordHasher<User>(
+                Options.Create(new PasswordHasherOptions
+                {
+                    CompatibilityMode = PasswordHasherCompatibilityMode.IdentityV2
+                }));
+
+            var legacyHash = legacyHasher.HashPassword(user, password);
+            user.PasswordHash = legacyHash;
+            await context.SaveChangesAsync();
+
+            var currentHasher = new PasswordHasher<User>();
+
+            Assert.Equal(
+                PasswordVerificationResult.SuccessRehashNeeded,
+                currentHasher.VerifyHashedPassword(user, legacyHash, password));
+
+            var result = await service.LoginAsync(new LoginRequestDto
+            {
+                Email = "legacy@example.com",
+                Password = password
+            });
+
+            Assert.NotNull(result);
+            Assert.NotEqual(legacyHash, user.PasswordHash);
+
+            Assert.Equal(
+                PasswordVerificationResult.Success,
+                currentHasher.VerifyHashedPassword(
+                    user,
+                    user.PasswordHash,
+                    password));
         }
     }
     [Fact]

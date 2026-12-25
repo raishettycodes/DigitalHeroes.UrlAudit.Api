@@ -62,6 +62,14 @@ namespace DigitalHeroes.UrlAudit.Api.Services
 
             if (result == PasswordVerificationResult.Failed)
                 return null;
+            if (result == PasswordVerificationResult.SuccessRehashNeeded)
+            {
+                user.PasswordHash = _passwordHasher.HashPassword(
+                    user,
+                    request.Password);
+
+                await _context.SaveChangesAsync();
+            }
 
             var token = _jwtGenerator.GenerateToken(user);
 
@@ -148,6 +156,7 @@ namespace DigitalHeroes.UrlAudit.Api.Services
             return rawToken;
         }
 
+
         public async Task<bool> ResetPasswordAsync(
     ResetPasswordRequestDto request)
         {
@@ -206,4 +215,5 @@ namespace DigitalHeroes.UrlAudit.Api.Services
             _logger = logger;
         }
     }
+
 }
