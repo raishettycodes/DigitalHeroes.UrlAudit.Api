@@ -63,6 +63,7 @@ public sealed class RateLimitingIntegrationTests
             content);
     }
 
+
     [Fact]
     public async Task FixedPolicy_DifferentClientIps_HaveIndependentLimits()
     {
@@ -139,8 +140,76 @@ public sealed class RateLimitingIntegrationTests
             StatusCodes.Status429TooManyRequests,
             userBSixthResponse.Response.StatusCode);
     }
+    [Fact]
+    public async Task RegisterPolicy_SixthRequest_ReturnsTooManyRequests()
+    {
+        const string path = "/__test/auth-rate-limit/register";
 
-    private Task<HttpContext> SendFromIpAsync(string ipAddress)
+        for (var i = 0; i < 5; i++)
+        {
+            var response = await SendFromIpAsync("192.0.2.41", path);
+            Assert.Equal(StatusCodes.Status200OK, response.Response.StatusCode);
+        }
+
+        var blocked = await SendFromIpAsync("192.0.2.41", path);
+
+        Assert.Equal(StatusCodes.Status429TooManyRequests, blocked.Response.StatusCode);
+        Assert.True(blocked.Response.Headers.ContainsKey("Retry-After"));
+    }
+
+    [Fact]
+    public async Task LoginPolicy_SixthRequest_ReturnsTooManyRequests()
+    {
+        const string path = "/__test/auth-rate-limit/login";
+
+        for (var i = 0; i < 5; i++)
+        {
+            var response = await SendFromIpAsync("192.0.2.42", path);
+            Assert.Equal(StatusCodes.Status200OK, response.Response.StatusCode);
+        }
+
+        var blocked = await SendFromIpAsync("192.0.2.42", path);
+
+        Assert.Equal(StatusCodes.Status429TooManyRequests, blocked.Response.StatusCode);
+        Assert.True(blocked.Response.Headers.ContainsKey("Retry-After"));
+    }
+
+    [Fact]
+    public async Task ForgotPasswordPolicy_FourthRequest_ReturnsTooManyRequests()
+    {
+        const string path = "/__test/auth-rate-limit/forgot-password";
+
+        for (var i = 0; i < 3; i++)
+        {
+            var response = await SendFromIpAsync("192.0.2.43", path);
+            Assert.Equal(StatusCodes.Status200OK, response.Response.StatusCode);
+        }
+
+        var blocked = await SendFromIpAsync("192.0.2.43", path);
+
+        Assert.Equal(StatusCodes.Status429TooManyRequests, blocked.Response.StatusCode);
+        Assert.True(blocked.Response.Headers.ContainsKey("Retry-After"));
+    }
+
+    [Fact]
+    public async Task ResetPasswordPolicy_SixthRequest_ReturnsTooManyRequests()
+    {
+        const string path = "/__test/auth-rate-limit/reset-password";
+
+        for (var i = 0; i < 5; i++)
+        {
+            var response = await SendFromIpAsync("192.0.2.44", path);
+            Assert.Equal(StatusCodes.Status200OK, response.Response.StatusCode);
+        }
+
+        var blocked = await SendFromIpAsync("192.0.2.44", path);
+
+        Assert.Equal(StatusCodes.Status429TooManyRequests, blocked.Response.StatusCode);
+        Assert.True(blocked.Response.Headers.ContainsKey("Retry-After"));
+    }
+    private Task<HttpContext> SendFromIpAsync(
+    string ipAddress,
+    string path = "/__test/rate-limit")
     {
         return _factory.Server.SendAsync(context =>
         {
@@ -148,12 +217,11 @@ public sealed class RateLimitingIntegrationTests
                 IPAddress.Parse(ipAddress);
 
             context.Request.Method = HttpMethods.Get;
-            context.Request.Path = "/__test/rate-limit";
+            context.Request.Path = path;
             context.Request.Scheme = "https";
             context.Request.Host = new HostString("localhost");
         });
     }
-
     private Task<HttpContext> SendAuthenticatedFromIpAsync(
         string userId,
         string ipAddress)
@@ -195,4 +263,25 @@ public sealed class RateLimitingIntegrationTests
 
         return new JwtSecurityTokenHandler().WriteToken(token);
     }
+}
+
+[ApiController]
+[Route("__test/auth-rate-limit")]
+public sealed class AuthRateLimitProbeController : ControllerBase
+{
+    [HttpGet("register")]
+    [EnableRateLimiting("RegisterPolicy")]
+    public IActionResult Register() => Ok();
+
+    [HttpGet("login")]
+    [EnableRateLimiting("LoginPolicy")]
+    public IActionResult Login() => Ok();
+
+    [HttpGet("forgot-password")]
+    [EnableRateLimiting("ForgotPasswordPolicy")]
+    public IActionResult ForgotPassword() => Ok();
+
+    [HttpGet("reset-password")]
+    [EnableRateLimiting("ResetPasswordPolicy")]
+    public IActionResult ResetPassword() => Ok();
 }

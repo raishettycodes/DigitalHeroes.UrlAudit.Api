@@ -1,4 +1,4 @@
-﻿using DigitalHeroes.UrlAudit.Api.DTOs.Auth;
+using DigitalHeroes.UrlAudit.Api.DTOs.Auth;
 using DigitalHeroes.UrlAudit.Api.Interfaces;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
@@ -22,7 +22,7 @@ namespace DigitalHeroes.UrlAudit.Api.Controllers
         }
 
         [HttpPost("register")]
-        [EnableRateLimiting("FixedPolicy")]
+        [EnableRateLimiting("RegisterPolicy")]
         public async Task<IActionResult> Register(RegisterRequestDto request)
         {
             var result = await _authService.RegisterAsync(request);
@@ -34,7 +34,7 @@ namespace DigitalHeroes.UrlAudit.Api.Controllers
         }
 
         [HttpPost("login")]
-        [EnableRateLimiting("FixedPolicy")]
+        [EnableRateLimiting("LoginPolicy")]
         public async Task<IActionResult> Login(LoginRequestDto request)
         {
             var result = await _authService.LoginAsync(request);
@@ -46,7 +46,7 @@ namespace DigitalHeroes.UrlAudit.Api.Controllers
         }
 
         [HttpPost("forgot-password")]
-        [EnableRateLimiting("FixedPolicy")]
+        [EnableRateLimiting("ForgotPasswordPolicy")]
         public async Task<IActionResult> ForgotPassword(
      ForgotPasswordRequestDto request)
         {
@@ -73,7 +73,7 @@ namespace DigitalHeroes.UrlAudit.Api.Controllers
         }
 
         [HttpPost("reset-password")]
-        [EnableRateLimiting("FixedPolicy")]
+        [EnableRateLimiting("ResetPasswordPolicy")]
         public async Task<IActionResult> ResetPassword(
             ResetPasswordRequestDto request)
         {

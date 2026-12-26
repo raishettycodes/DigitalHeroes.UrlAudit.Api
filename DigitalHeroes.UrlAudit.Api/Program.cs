@@ -163,20 +163,80 @@ builder.Services.AddScoped<UrlAuditDbContext>(serviceProvider =>
                 QueueProcessingOrder = QueueProcessingOrder.OldestFirst
             }));
 
+    options.AddPolicy("RegisterPolicy", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 5,
+                Window = TimeSpan.FromMinutes(10),
+                QueueLimit = 0
+            }));
+
+    options.AddPolicy("LoginPolicy", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 5,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0
+            }));
+
+    options.AddPolicy("ForgotPasswordPolicy", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 3,
+                Window = TimeSpan.FromMinutes(10),
+                QueueLimit = 0
+            }));
+
+    options.AddPolicy("ResetPasswordPolicy", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 5,
+                Window = TimeSpan.FromMinutes(10),
+                QueueLimit = 0
+            }));
+
     options.OnRejected = async (context, token) =>
     {
         context.HttpContext.Response.StatusCode = StatusCodes.Status429TooManyRequests;
         context.HttpContext.Response.ContentType = "application/json";
 
+        var retryAfter = TimeSpan.FromMinutes(1);
+
+        if (context.Lease.TryGetMetadata(
+            MetadataName.RetryAfter,
+            out var leaseRetryAfter))
+        {
+            retryAfter = leaseRetryAfter;
+        }
+
+        context.HttpContext.Response.Headers.RetryAfter =
+            Math.Ceiling(retryAfter.TotalSeconds)
+                .ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+        var retryMessage = retryAfter.TotalMinutes >= 1
+            ? Math.Ceiling(retryAfter.TotalMinutes) == 1
+                ? "Please try again after one minute."
+                : $"Please try again after {Math.Ceiling(retryAfter.TotalMinutes)} minutes."
+            : Math.Ceiling(retryAfter.TotalSeconds) == 1
+                ? "Please try again after one second."
+                : $"Please try again after {Math.Ceiling(retryAfter.TotalSeconds)} seconds.";
+
         await context.HttpContext.Response.WriteAsJsonAsync(new
         {
             Success = false,
             StatusCode = 429,
-            Message = "Too many requests. Please try again after one minute."
+            Message = $"Too many requests. {retryMessage}"
         }, token);
     };
 });
-
 
     builder.Services.AddEndpointsApiExplorer();
     builder.Services.AddSwaggerGen(options =>
