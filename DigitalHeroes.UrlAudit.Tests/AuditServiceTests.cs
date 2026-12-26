@@ -1,6 +1,7 @@
-﻿using DigitalHeroes.UrlAudit.Api.Configuration;
+using DigitalHeroes.UrlAudit.Api.Configuration;
 using DigitalHeroes.UrlAudit.Api.Data;
 using DigitalHeroes.UrlAudit.Api.Services;
+using DigitalHeroes.UrlAudit.Api.Security;
 using DigitalHeroes.UrlAudit.Api.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
@@ -45,7 +46,7 @@ public class AuditServiceTests
         var seoAuditService = new SeoAuditService();
 
         var service = new AuditService(
-            httpClient,
+            new SecureAuditHttpFetcher(httpClient),
             cache,
             NullLogger<AuditService>.Instance,
             options,
@@ -83,7 +84,7 @@ public class AuditServiceTests
         var seoAuditService = new SeoAuditService();
 
         var service = new AuditService(
-            httpClient,
+            new SecureAuditHttpFetcher(httpClient),
             cache,
             NullLogger<AuditService>.Instance,
             options,
@@ -133,7 +134,7 @@ public class AuditServiceTests
         var seoAuditService = new SeoAuditService();
 
         var service = new AuditService(
-            httpClient,
+            new SecureAuditHttpFetcher(httpClient),
             cache,
             NullLogger<AuditService>.Instance,
             options,
@@ -191,7 +192,7 @@ public class AuditServiceTests
         var seoAuditService = new SeoAuditService();
 
         var service = new AuditService(
-            httpClient,
+            new SecureAuditHttpFetcher(httpClient),
             cache,
             NullLogger<AuditService>.Instance,
             options,
@@ -293,7 +294,7 @@ public class AuditServiceTests
         });
 
         var service = new AuditService(
-            httpClient,
+            new SecureAuditHttpFetcher(httpClient),
             cache,
             NullLogger<AuditService>.Instance,
             options,
@@ -368,7 +369,7 @@ public class AuditServiceTests
         });
 
         var service = new AuditService(
-            httpClient,
+            new SecureAuditHttpFetcher(httpClient),
             cache,
             NullLogger<AuditService>.Instance,
             options,
@@ -468,7 +469,7 @@ public class AuditServiceTests
         });
 
         var service = new AuditService(
-            httpClient,
+            new SecureAuditHttpFetcher(httpClient),
             cache,
             NullLogger<AuditService>.Instance,
             options,

@@ -11,6 +11,7 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.Tokens;
 using System.Text;
 using DigitalHeroes.UrlAudit.Api.Helpers;
+using DigitalHeroes.UrlAudit.Api.Security;
 using DigitalHeroes.UrlAudit.Api.Models;
 using ResendSdk = Resend;
 
@@ -140,8 +141,21 @@ builder.Services.AddScoped<UrlAuditDbContext>(serviceProvider =>
         throw new InvalidOperationException(
             $"Unsupported database provider: {databaseProvider}");
     }
-    builder.Services.Configure<AuditSettings>(
-    builder.Configuration.GetSection("AuditSettings"));
+    builder.Services.AddOptions<AuditSettings>()
+        .Bind(builder.Configuration.GetSection("AuditSettings"))
+        .Validate(
+            settings => settings.TimeoutSeconds is >= 1 and <= 120,
+            "AuditSettings:TimeoutSeconds must be between 1 and 120.")
+        .Validate(
+            settings => settings.CacheDurationMinutes > 0,
+            "AuditSettings:CacheDurationMinutes must be greater than zero.")
+        .Validate(
+            settings => settings.MaxResponseSizeBytes is >= 1 and <= 25 * 1024 * 1024,
+            "AuditSettings:MaxResponseSizeBytes must be between 1 byte and 25 MB.")
+        .Validate(
+            settings => settings.MaxRedirects is >= 0 and <= 5,
+            "AuditSettings:MaxRedirects must be between 0 and 5.")
+        .ValidateOnStart();
     builder.Services.AddHealthChecks();
     builder.Services.AddMemoryCache();
     builder.Services.AddRateLimiter(options =>
@@ -274,8 +288,33 @@ builder.Services.AddScoped<UrlAuditDbContext>(serviceProvider =>
     });
 
 
-    // Register AuditService
-    builder.Services.AddHttpClient<AuditService>();
+    // Register the SSRF-protected audit HTTP fetcher.
+    builder.Services.AddSingleton<PublicIpConnectCallback>();
+
+    builder.Services.AddHttpClient<SecureAuditHttpFetcher>()
+        .ConfigureHttpClient((serviceProvider, client) =>
+        {
+            var settings = serviceProvider
+                .GetRequiredService<Microsoft.Extensions.Options.IOptions<AuditSettings>>()
+                .Value;
+
+            client.Timeout = TimeSpan.FromSeconds(settings.TimeoutSeconds);
+        })
+        .ConfigurePrimaryHttpMessageHandler(serviceProvider =>
+        {
+            var connectCallback = serviceProvider
+                .GetRequiredService<PublicIpConnectCallback>();
+
+            return new SocketsHttpHandler
+            {
+                UseProxy = false,
+                AllowAutoRedirect = false,
+                ConnectCallback = connectCallback.ConnectAsync,
+                PooledConnectionLifetime = TimeSpan.FromMinutes(5)
+            };
+        });
+
+    builder.Services.AddScoped<AuditService>();
     builder.Services.AddScoped<SeoAuditService>();
     builder.Services.AddScoped<IAuditHistoryService, AuditHistoryService>();
     builder.Services.AddScoped<IAuthService, AuthService>();

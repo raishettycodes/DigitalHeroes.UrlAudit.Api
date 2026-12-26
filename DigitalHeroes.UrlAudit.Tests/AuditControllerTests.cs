@@ -3,6 +3,7 @@ using DigitalHeroes.UrlAudit.Api.Controllers;
 using DigitalHeroes.UrlAudit.Api.Data;
 using DigitalHeroes.UrlAudit.Api.DTOs;
 using DigitalHeroes.UrlAudit.Api.Services;
+using DigitalHeroes.UrlAudit.Api.Security;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -47,7 +48,7 @@ public class AuditControllerTests
             new SeoAuditService();
 
         return new AuditService(
-            httpClient,
+            new SecureAuditHttpFetcher(httpClient),
             cache,
             NullLogger<AuditService>.Instance,
             options,

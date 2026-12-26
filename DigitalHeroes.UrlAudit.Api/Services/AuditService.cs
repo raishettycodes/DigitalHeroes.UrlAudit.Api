@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 
 using DigitalHeroes.UrlAudit.Api.Configuration;
 using DigitalHeroes.UrlAudit.Api.Data;
@@ -6,6 +6,7 @@ using DigitalHeroes.UrlAudit.Api.DTOs;
 using DigitalHeroes.UrlAudit.Api.Helpers;
 using DigitalHeroes.UrlAudit.Api.Models;
 using DigitalHeroes.UrlAudit.Api.Services;
+using DigitalHeroes.UrlAudit.Api.Security;
 
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
@@ -18,7 +19,7 @@ public class AuditService
 {
   //  private const int FreePlanMonthlyLimit = 100;
 
-    private readonly HttpClient _httpClient;
+    private readonly SecureAuditHttpFetcher _httpFetcher;
     private readonly IMemoryCache _cache;
     private readonly ILogger<AuditService> _logger;
     private readonly AuditSettings _settings;
@@ -26,23 +27,19 @@ public class AuditService
     private readonly SeoAuditService _seoAuditService;
 
     public AuditService(
-        HttpClient httpClient,
+        SecureAuditHttpFetcher httpFetcher,
         IMemoryCache cache,
         ILogger<AuditService> logger,
         IOptions<AuditSettings> options,
         UrlAuditDbContext context,
         SeoAuditService seoAuditService)
     {
-        _httpClient = httpClient;
+        _httpFetcher = httpFetcher;
         _cache = cache;
         _logger = logger;
         _settings = options.Value;
         _context = context;
         _seoAuditService = seoAuditService;
-
-        _httpClient.Timeout =
-            TimeSpan.FromSeconds(
-                _settings.TimeoutSeconds);
     }
 
     /*
@@ -353,11 +350,11 @@ public class AuditService
              * ONE HTTP REQUEST
              * -------------------------------------------------
              */
-
             using var response =
-                await _httpClient.GetAsync(
-                    normalizedUrl,
-                    HttpCompletionOption.ResponseContentRead);
+                await _httpFetcher.FetchAsync(
+                    uri,
+                    _settings.MaxRedirects,
+                    _settings.MaxResponseSizeBytes);
 
             /*
              * Read HTML/body from the SAME response.
