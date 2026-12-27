@@ -905,10 +905,31 @@ public class AuditService
                     DateTime.UtcNow
             };
 
-        _context.Notifications.Add(
-            notification);
+        try
+        {
+            _context.Notifications.Add(
+                notification);
 
-        await _context.SaveChangesAsync();
+            await _context.SaveChangesAsync();
+        }
+        catch (OperationCanceledException)
+        {
+            _context.Entry(notification).State =
+                EntityState.Detached;
+
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _context.Entry(notification).State =
+                EntityState.Detached;
+
+            _logger.LogError(
+                ex,
+                "Failed to create audit notification for user {UserId} and URL {Url}.",
+                userId,
+                result.Url);
+        }
     }
 
     /*

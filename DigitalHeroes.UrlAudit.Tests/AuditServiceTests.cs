@@ -4,6 +4,7 @@ using DigitalHeroes.UrlAudit.Api.Services;
 using DigitalHeroes.UrlAudit.Api.Security;
 using DigitalHeroes.UrlAudit.Api.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -492,5 +493,110 @@ public class AuditServiceTests
     }
 
 
-}
+
+    [Fact]
+    public async Task AuditUrlAsync_WhenNotificationSaveFails_DoesNotFailSuccessfulAudit()
+    {
+        var interceptor = new FailNotificationSaveChangesInterceptor();
+
+        var dbOptions = new DbContextOptionsBuilder<UrlAuditDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .AddInterceptors(interceptor)
+            .Options;
+
+        await using var context = new UrlAuditDbContext(dbOptions);
+
+        const int userId = 1;
+
+        context.Subscriptions.Add(new Subscription
+        {
+            UserId = userId,
+            Plan = "Agency",
+            MonthlyAuditLimit = -1,
+            MonthlyPrice = 1499,
+            IsActive = true,
+            Status = "Active",
+            StartDate = DateTime.UtcNow,
+            CreatedAt = DateTime.UtcNow,
+            UpdatedAt = DateTime.UtcNow
+        });
+
+        await context.SaveChangesAsync();
+
+        var handler = new Mock<HttpMessageHandler>();
+
+        handler.Protected()
+            .Setup<Task<HttpResponseMessage>>(
+                "SendAsync",
+                ItExpr.IsAny<HttpRequestMessage>(),
+                ItExpr.IsAny<CancellationToken>())
+            .ReturnsAsync(new HttpResponseMessage(
+                System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    "<html><title>Test</title></html>")
+            });
+
+        using var httpClient = new HttpClient(handler.Object);
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+
+        var options = Options.Create(new AuditSettings
+        {
+            TimeoutSeconds = 5,
+            CacheDurationMinutes = 5
+        });
+
+        var service = new AuditService(
+            new SecureAuditHttpFetcher(httpClient),
+            cache,
+            NullLogger<AuditService>.Instance,
+            options,
+            context,
+            new SeoAuditService());
+
+        var result = await service.AuditUrlAsync(
+            "https://notification-failure-test.example",
+            userId);
+
+        Assert.True(result.Success);
+        Assert.True(result.IsReachable);
+
+        var histories = await context.AuditHistories.ToListAsync();
+
+        Assert.Single(histories);
+        Assert.True(histories[0].IsReachable);
+
+        Assert.Empty(await context.Notifications.ToListAsync());
+
+        Assert.DoesNotContain(
+            context.ChangeTracker.Entries<Notification>(),
+            entry => entry.State == EntityState.Added);
+    }
+
+    private sealed class FailNotificationSaveChangesInterceptor
+        : SaveChangesInterceptor
+    {
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            var hasPendingNotification =
+                eventData.Context?.ChangeTracker
+                    .Entries<Notification>()
+                    .Any(entry => entry.State == EntityState.Added)
+                ?? false;
+
+            if (hasPendingNotification)
+            {
+                throw new InvalidOperationException(
+                    "Simulated notification persistence failure.");
+            }
+
+            return base.SavingChangesAsync(
+                eventData,
+                result,
+                cancellationToken);
+        }
+    }}
 
